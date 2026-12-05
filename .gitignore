@@ -3,3 +3,6 @@ build.log
 *.o
 *.exe
 .vs/
+monitor
+run_out.txt
+presentation-*.pdf
