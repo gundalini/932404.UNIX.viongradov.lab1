@@ -13,12 +13,8 @@ if [ ! -f "$SOURCE" ]; then
     exit 2
 fi
 
-OUTPUT=$(sed -n 's|^[[:space:]]*//[[:space:]]*Output:[[:space:]]*||p' "$SOURCE" | head -n 1)
-
-if [ -z "$OUTPUT" ]; then
-    OUTPUT=$(basename "$SOURCE")
-    OUTPUT=${OUTPUT%.*}
-fi
+OUTPUT=$(basename "$SOURCE")
+OUTPUT=${OUTPUT%.*}
 
 case "$OUTPUT" in
     */*|.|..)
