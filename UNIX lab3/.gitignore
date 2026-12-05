@@ -1,0 +1,5 @@
+lab3
+build.log
+*.o
+*.exe
+.vs/
