@@ -16,8 +16,8 @@ fi
 OUTPUT=$(sed -n 's|^[[:space:]]*//[[:space:]]*Output:[[:space:]]*||p' "$SOURCE" | head -n 1)
 
 if [ -z "$OUTPUT" ]; then
-    echo "Ошибка: не найден комментарий '// Output: имя_файла'" >&2
-    exit 3
+    OUTPUT=$(basename "$SOURCE")
+    OUTPUT=${OUTPUT%.*}
 fi
 
 case "$OUTPUT" in
