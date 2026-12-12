@@ -1,0 +1,48 @@
+Сборка на сервере (Debian 13, ядро 6.12.116+deb13-amd64):
+
+$ make
+make -C /lib/modules/6.12.116+deb13-amd64/build M=/home/gendalf/os-lab3 modules
+make[1]: вход в каталог «/usr/src/linux-headers-6.12.116+deb13-amd64»
+  CC [M]  /home/gendalf/os-lab3/tsulab.o
+  MODPOST /home/gendalf/os-lab3/Module.symvers
+  CC [M]  /home/gendalf/os-lab3/tsulab.mod.o
+  LD [M]  /home/gendalf/os-lab3/tsulab.ko
+  BTF [M] /home/gendalf/os-lab3/tsulab.ko
+make[1]: выход из каталога «/usr/src/linux-headers-6.12.116+deb13-amd64»
+
+Загрузка модуля:
+
+$ sudo insmod tsulab.ko
+$ sudo dmesg
+[2853629.157055] Welcome to the Tomsk State University
+
+Содержимое /proc/tsulab:
+
+$ cat /proc/tsulab
+Seconds until session: 2377114
+
+Модуль в списке загруженных:
+
+$ lsmod | grep tsulab
+tsulab                 12288  0
+
+Выгрузка модуля:
+
+$ sudo rmmod tsulab
+$ sudo dmesg
+[2853630.182685] Tomsk State University forever!
+
+Проверка удаления файла:
+
+$ test ! -e /proc/tsulab && echo "/proc/tsulab removed"
+/proc/tsulab removed
+
+Автопроверка (проверяет точные сообщения, права 0444, одну строку
+в /proc/tsulab и обнуление счётчика после даты сессии):
+
+$ sudo bash verify.sh ./tsulab.ko
+--- /proc/tsulab ---
+Seconds until session: 2377106
+--------------------
+PAST_SESSION_TEST_OK
+ALL CHECKS PASSED
