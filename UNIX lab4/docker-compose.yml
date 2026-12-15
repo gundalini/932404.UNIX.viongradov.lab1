@@ -1,0 +1,91 @@
+name: unix-lab4
+
+services:
+  broker:
+    build: ./broker
+    environment:
+      BROKER_PORT: "9100"
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "python3",
+          "-c",
+          "import urllib.request; urllib.request.urlopen('http://127.0.0.1:9100/health', timeout=2).read()",
+        ]
+      interval: 2s
+      timeout: 2s
+      retries: 30
+      start_period: 2s
+    networks:
+      - lab4-net
+
+  api:
+    build: ./api
+    environment:
+      BROKER_HOST: broker
+      BROKER_PORT: "9100"
+      API_PORT: "8000"
+      RESULT_TIMEOUT: "15"
+    depends_on:
+      broker:
+        condition: service_healthy
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "python3",
+          "-c",
+          "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=2).read()",
+        ]
+      interval: 2s
+      timeout: 2s
+      retries: 30
+      start_period: 2s
+    networks:
+      - lab4-net
+
+  worker:
+    build: ./worker
+    environment:
+      BROKER_HOST: broker
+      BROKER_PORT: "9100"
+      RESERVE_TIMEOUT: "2"
+      LEASE_SECONDS: "30"
+    depends_on:
+      broker:
+        condition: service_healthy
+    networks:
+      - lab4-net
+
+  proxy:
+    build: ./proxy
+    environment:
+      UPSTREAM_HOST: api
+      UPSTREAM_PORT: "8000"
+      LISTEN_PORT: "8080"
+      UPSTREAM_TIMEOUT: "30"
+      RESOLVE_INTERVAL: "0.5"
+    ports:
+      - "${LAB4_PORT:-8080}:8080"
+    depends_on:
+      api:
+        condition: service_healthy
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "python3",
+          "-c",
+          "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/proxy/health', timeout=2).read()",
+        ]
+      interval: 2s
+      timeout: 2s
+      retries: 30
+      start_period: 2s
+    networks:
+      - lab4-net
+
+networks:
+  lab4-net:
+    driver: bridge
