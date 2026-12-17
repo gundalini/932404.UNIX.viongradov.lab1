@@ -1,18 +1,11 @@
 name: unix-lab4
 
 services:
-  broker:
-    build: ./broker
-    environment:
-      BROKER_PORT: "9100"
+  redis:
+    image: redis:7-alpine
+    command: ["redis-server", "--save", "", "--appendonly", "no"]
     healthcheck:
-      test:
-        [
-          "CMD",
-          "python3",
-          "-c",
-          "import urllib.request; urllib.request.urlopen('http://127.0.0.1:9100/health', timeout=2).read()",
-        ]
+      test: ["CMD", "redis-cli", "ping"]
       interval: 2s
       timeout: 2s
       retries: 30
@@ -23,14 +16,14 @@ services:
   api:
     build: ./api
     environment:
-      BROKER_HOST: broker
-      BROKER_PORT: "9100"
+      REDIS_HOST: redis
+      REDIS_PORT: "6379"
       API_PORT: "8000"
       RESULT_TIMEOUT: "15"
     ports:
       - "${LAB4_PORT:-8080}:8000"
     depends_on:
-      broker:
+      redis:
         condition: service_healthy
     healthcheck:
       test:
@@ -50,12 +43,11 @@ services:
   worker:
     build: ./worker
     environment:
-      BROKER_HOST: broker
-      BROKER_PORT: "9100"
+      REDIS_HOST: redis
+      REDIS_PORT: "6379"
       RESERVE_TIMEOUT: "2"
-      LEASE_SECONDS: "30"
     depends_on:
-      broker:
+      redis:
         condition: service_healthy
     networks:
       - lab4-net

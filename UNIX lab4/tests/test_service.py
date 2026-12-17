@@ -64,7 +64,7 @@ def main():
     health = wait_ready()
     check(health.get('status') == 'ok', 'GET /health returns status ok')
     check(bool(health.get('api')), 'API response identifies the API container')
-    check(isinstance(health.get('broker'), dict), 'API reports healthy broker')
+    check(isinstance(health.get('broker'), dict) and health['broker'].get('type') == 'redis' and (health['broker'].get('status') == 'ok'), 'API reports healthy Redis broker')
     cases = [('add', 2, 3, 5), ('sub', 10, 4, 6), ('mul', 6, 7, 42), ('div', 7, 2, 3.5)]
     for op, a, b, expected in cases:
         status, result, _ = request('POST', '/calculate', {'a': a, 'b': b, 'op': op})
@@ -99,8 +99,9 @@ def main():
     processed = len(cases) + total
     status, stats, _ = request('GET', '/stats')
     check(status == 200 and isinstance(stats, dict), 'GET /stats returns broker statistics')
+    check(stats.get('broker', {}).get('type') == 'redis', 'GET /stats reports Redis broker')
     broker_stats = stats.get('broker', {}).get('stats', {})
-    check(broker_stats.get('acked', 0) >= processed, 'broker acknowledged all tasks (%s)' % broker_stats)
+    check(broker_stats.get('published', 0) >= processed and broker_stats.get('processed', 0) >= processed, 'Redis processed all tasks (%s)' % broker_stats)
     bad_payloads = [({}, 'empty body'), ({'a': '2', 'b': 3, 'op': 'add'}, 'non-number a'), ({'a': 2, 'b': '3', 'op': 'add'}, 'non-number b'), ({'a': True, 'b': 3, 'op': 'add'}, 'boolean operand'), ({'a': 2, 'b': 3, 'op': 'pow'}, 'unknown operation'), ({'a': 2, 'b': 0, 'op': 'div'}, 'division by zero'), ({'a': 2, 'b': 3, 'op': 'add', 'delay_ms': -1}, 'negative delay_ms'), ({'a': 2, 'b': 3, 'op': 'add', 'delay_ms': 6000}, 'too large delay_ms')]
     for payload, label in bad_payloads:
         status, _, _ = request('POST', '/calculate', payload)

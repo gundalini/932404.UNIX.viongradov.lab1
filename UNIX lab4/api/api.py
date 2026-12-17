@@ -1,4 +1,3 @@
-import http.client
 import json
 import math
 import os
@@ -10,34 +9,56 @@ import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse
 HOSTNAME = socket.gethostname()
-BROKER_HOST = os.environ.get('BROKER_HOST', 'broker')
-BROKER_PORT = int(os.environ.get('BROKER_PORT', '9100'))
+REDIS_HOST = os.environ.get('REDIS_HOST', 'redis')
+REDIS_PORT = int(os.environ.get('REDIS_PORT', '6379'))
 API_PORT = int(os.environ.get('API_PORT', '8000'))
 RESULT_TIMEOUT = float(os.environ.get('RESULT_TIMEOUT', '15'))
 MAX_BODY = 1024 * 1024
 MAX_DELAY_MS = 5000
 ALLOWED_OPS = ('add', 'sub', 'mul', 'div')
 
-def broker_call(method, path, payload=None, timeout=10.0):
-    body = None
-    headers = {}
-    if payload is not None:
-        body = json.dumps(payload, ensure_ascii=False).encode('utf-8')
-        headers['Content-Type'] = 'application/json'
-    connection = http.client.HTTPConnection(BROKER_HOST, BROKER_PORT, timeout=timeout)
-    try:
-        connection.request(method, path, body=body, headers=headers)
-        response = connection.getresponse()
-        raw = response.read()
-        if response.status == 204:
-            return (204, None)
-        if 200 <= response.status < 300:
-            if not raw:
-                return (response.status, None)
-            return (response.status, json.loads(raw.decode('utf-8')))
-        raise RuntimeError('broker returned %d: %s' % (response.status, raw[:300].decode('utf-8', 'replace')))
-    finally:
-        connection.close()
+class RedisError(RuntimeError):
+    pass
+
+def _read_reply(reader):
+    line = reader.readline()
+    if not line:
+        raise RedisError('connection closed')
+    prefix = line[:1]
+    data = line[1:].rstrip(b'\r\n')
+    if prefix == b'+':
+        return data.decode('utf-8', 'replace')
+    if prefix == b'-':
+        raise RedisError(data.decode('utf-8', 'replace'))
+    if prefix == b':':
+        return int(data)
+    if prefix == b'$':
+        size = int(data)
+        if size == -1:
+            return None
+        payload = reader.read(size + 2)
+        return payload[:-2].decode('utf-8', 'replace')
+    if prefix == b'*':
+        count = int(data)
+        if count == -1:
+            return None
+        return [_read_reply(reader) for _ in range(count)]
+    raise RedisError('unexpected Redis reply')
+
+def redis_call(*args, timeout=5.0):
+    parts = [b'*' + str(len(args)).encode('ascii') + b'\r\n']
+    for arg in args:
+        raw = arg if isinstance(arg, bytes) else str(arg).encode('utf-8')
+        parts.append(b'$' + str(len(raw)).encode('ascii') + b'\r\n')
+        parts.append(raw + b'\r\n')
+    payload = b''.join(parts)
+    with socket.create_connection((REDIS_HOST, REDIS_PORT), timeout=timeout) as sock:
+        sock.sendall(payload)
+        reader = sock.makefile('rb')
+        try:
+            return _read_reply(reader)
+        finally:
+            reader.close()
 
 class Handler(BaseHTTPRequestHandler):
     protocol_version = 'HTTP/1.1'
@@ -80,18 +101,20 @@ class Handler(BaseHTTPRequestHandler):
         path = urlparse(self.path).path
         if path == '/health':
             try:
-                _, broker = broker_call('GET', '/health', timeout=2.0)
+                redis_call('PING', timeout=2.0)
             except Exception as exc:
                 self._send_json(503, {'status': 'degraded', 'service': 'api', 'api': HOSTNAME, 'error': str(exc)})
                 return
-            self._send_json(200, {'status': 'ok', 'service': 'api', 'api': HOSTNAME, 'hostname': HOSTNAME, 'broker': broker})
+            self._send_json(200, {'status': 'ok', 'service': 'api', 'api': HOSTNAME, 'hostname': HOSTNAME, 'broker': {'type': 'redis', 'status': 'ok'}})
         elif path == '/stats':
             try:
-                _, stats = broker_call('GET', '/stats', timeout=3.0)
+                published = int(redis_call('GET', 'stats:published', timeout=3.0) or 0)
+                processed = int(redis_call('GET', 'stats:processed', timeout=3.0) or 0)
+                pending = int(redis_call('LLEN', 'tasks', timeout=3.0) or 0)
             except Exception as exc:
-                self._send_json(502, {'error': 'broker unavailable', 'detail': str(exc)})
+                self._send_json(502, {'error': 'redis unavailable', 'detail': str(exc)})
                 return
-            self._send_json(200, {'api': HOSTNAME, 'broker': stats})
+            self._send_json(200, {'api': HOSTNAME, 'broker': {'type': 'redis', 'stats': {'published': published, 'processed': processed, 'tasks': pending}}})
         else:
             self._send_json(404, {'error': 'not found'})
 
@@ -132,23 +155,25 @@ class Handler(BaseHTTPRequestHandler):
             return
         task_id = uuid.uuid4().hex
         task = {'task_id': task_id, 'a': a, 'b': b, 'op': op, 'delay_ms': delay_ms}
+        task_json = json.dumps(task, ensure_ascii=False)
         try:
-            broker_call('POST', '/publish', {'queue': 'tasks', 'body': task}, timeout=5.0)
-            status, message = broker_call('POST', '/reserve', {'queue': 'result:' + task_id, 'timeout': RESULT_TIMEOUT, 'lease': 10}, timeout=RESULT_TIMEOUT + 5.0)
+            redis_call('LPUSH', 'tasks', task_json, timeout=5.0)
+            redis_call('INCR', 'stats:published', timeout=5.0)
+            reply = redis_call('BRPOP', 'result:' + task_id, str(int(RESULT_TIMEOUT)), timeout=RESULT_TIMEOUT + 5.0)
         except Exception as exc:
-            self._send_json(502, {'error': 'broker unavailable', 'detail': str(exc), 'task_id': task_id})
+            self._send_json(502, {'error': 'redis unavailable', 'detail': str(exc), 'task_id': task_id})
             return
-        if status == 204 or message is None:
+        if reply is None:
             self._send_json(504, {'error': 'worker did not produce a result in time', 'task_id': task_id})
             return
-        result = message.get('body')
+        try:
+            result = json.loads(reply[1])
+        except (IndexError, TypeError, json.JSONDecodeError):
+            self._send_json(502, {'error': 'invalid result from worker', 'task_id': task_id})
+            return
         if not isinstance(result, dict):
             self._send_json(502, {'error': 'invalid result from worker', 'task_id': task_id})
             return
-        try:
-            broker_call('POST', '/ack', {'id': message['id']}, timeout=5.0)
-        except Exception as exc:
-            sys.stderr.write('[api:%s] failed to ack result: %s\n' % (HOSTNAME, exc))
         result = dict(result)
         result['api'] = HOSTNAME
         result['task_id'] = task_id
@@ -162,7 +187,7 @@ def main():
         threading.Thread(target=server.shutdown, daemon=True).start()
     signal.signal(signal.SIGTERM, stop)
     signal.signal(signal.SIGINT, stop)
-    print('[api:%s] listening on 0.0.0.0:%d' % (HOSTNAME, API_PORT), flush=True)
+    print('[api:%s] listening on 0.0.0.0:%d, redis=%s:%d' % (HOSTNAME, API_PORT, REDIS_HOST, REDIS_PORT), flush=True)
     try:
         server.serve_forever()
     finally:

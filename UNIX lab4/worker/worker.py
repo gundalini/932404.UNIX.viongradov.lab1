@@ -1,4 +1,3 @@
-import http.client
 import json
 import os
 import signal
@@ -7,32 +6,53 @@ import sys
 import threading
 import time
 HOSTNAME = socket.gethostname()
-BROKER_HOST = os.environ.get('BROKER_HOST', 'broker')
-BROKER_PORT = int(os.environ.get('BROKER_PORT', '9100'))
+REDIS_HOST = os.environ.get('REDIS_HOST', 'redis')
+REDIS_PORT = int(os.environ.get('REDIS_PORT', '6379'))
 RESERVE_TIMEOUT = float(os.environ.get('RESERVE_TIMEOUT', '2'))
-LEASE_SECONDS = float(os.environ.get('LEASE_SECONDS', '30'))
 STOP = threading.Event()
 
-def broker_call(method, path, payload=None, timeout=10.0):
-    body = None
-    headers = {}
-    if payload is not None:
-        body = json.dumps(payload, ensure_ascii=False).encode('utf-8')
-        headers['Content-Type'] = 'application/json'
-    connection = http.client.HTTPConnection(BROKER_HOST, BROKER_PORT, timeout=timeout)
-    try:
-        connection.request(method, path, body=body, headers=headers)
-        response = connection.getresponse()
-        raw = response.read()
-        if response.status == 204:
-            return (204, None)
-        if 200 <= response.status < 300:
-            if not raw:
-                return (response.status, None)
-            return (response.status, json.loads(raw.decode('utf-8')))
-        raise RuntimeError('broker returned %d: %s' % (response.status, raw[:300].decode('utf-8', 'replace')))
-    finally:
-        connection.close()
+class RedisError(RuntimeError):
+    pass
+
+def _read_reply(reader):
+    line = reader.readline()
+    if not line:
+        raise RedisError('connection closed')
+    prefix = line[:1]
+    data = line[1:].rstrip(b'\r\n')
+    if prefix == b'+':
+        return data.decode('utf-8', 'replace')
+    if prefix == b'-':
+        raise RedisError(data.decode('utf-8', 'replace'))
+    if prefix == b':':
+        return int(data)
+    if prefix == b'$':
+        size = int(data)
+        if size == -1:
+            return None
+        payload = reader.read(size + 2)
+        return payload[:-2].decode('utf-8', 'replace')
+    if prefix == b'*':
+        count = int(data)
+        if count == -1:
+            return None
+        return [_read_reply(reader) for _ in range(count)]
+    raise RedisError('unexpected Redis reply')
+
+def redis_call(*args, timeout=5.0):
+    parts = [b'*' + str(len(args)).encode('ascii') + b'\r\n']
+    for arg in args:
+        raw = arg if isinstance(arg, bytes) else str(arg).encode('utf-8')
+        parts.append(b'$' + str(len(raw)).encode('ascii') + b'\r\n')
+        parts.append(raw + b'\r\n')
+    payload = b''.join(parts)
+    with socket.create_connection((REDIS_HOST, REDIS_PORT), timeout=timeout) as sock:
+        sock.sendall(payload)
+        reader = sock.makefile('rb')
+        try:
+            return _read_reply(reader)
+        finally:
+            reader.close()
 
 def is_number(value):
     return not isinstance(value, bool) and isinstance(value, (int, float))
@@ -57,23 +77,14 @@ def calculate(a, b, op, delay_ms):
     result['processing_ms'] = round((time.monotonic() - started) * 1000.0, 1)
     return result
 
-def publish_result(result, task_id):
-    last_error = None
-    for attempt in range(3):
-        try:
-            broker_call('POST', '/publish', {'queue': 'result:' + task_id, 'body': result}, timeout=5.0)
-            return
-        except Exception as exc:
-            last_error = exc
-            time.sleep(0.2 * (attempt + 1))
-    raise RuntimeError('cannot publish result: %s' % last_error)
-
-def process_message(message):
-    mid = message['id']
-    attempts = message.get('attempts', 1)
-    body = message.get('body')
+def process_task(raw_payload):
+    try:
+        body = json.loads(raw_payload)
+    except (TypeError, json.JSONDecodeError):
+        sys.stderr.write('[worker:%s] malformed task, dropping\n' % HOSTNAME)
+        return
     if not isinstance(body, dict):
-        broker_call('POST', '/nack', {'id': mid, 'requeue': False}, timeout=5.0)
+        sys.stderr.write('[worker:%s] malformed task, dropping\n' % HOSTNAME)
         return
     task_id = body.get('task_id')
     a = body.get('a')
@@ -82,21 +93,18 @@ def process_message(message):
     delay_ms = body.get('delay_ms', 0)
     if not isinstance(task_id, str) or not is_number(a) or (not is_number(b)) or (not isinstance(op, str)) or isinstance(delay_ms, bool) or (not isinstance(delay_ms, int)):
         sys.stderr.write('[worker:%s] malformed task, dropping: %r\n' % (HOSTNAME, body))
-        broker_call('POST', '/nack', {'id': mid, 'requeue': False}, timeout=5.0)
         return
-    sys.stderr.write('[worker:%s] started task %s (%s %s %s, delay=%dms, attempt=%d)\n' % (HOSTNAME, task_id[:8], a, op, b, delay_ms, attempts))
+    sys.stderr.write('[worker:%s] started task %s (%s %s %s, delay=%dms)\n' % (HOSTNAME, task_id[:8], a, op, b, delay_ms))
     try:
         result = calculate(a, b, op, delay_ms)
         result['task_id'] = task_id
-        publish_result(result, task_id)
-        broker_call('POST', '/ack', {'id': mid}, timeout=5.0)
+        result_json = json.dumps(result, ensure_ascii=False)
+        redis_call('LPUSH', 'result:' + task_id, result_json, timeout=5.0)
+        redis_call('EXPIRE', 'result:' + task_id, '60', timeout=5.0)
+        redis_call('INCR', 'stats:processed', timeout=5.0)
         sys.stderr.write('[worker:%s] finished task %s in %.1fms\n' % (HOSTNAME, task_id[:8], result['processing_ms']))
     except Exception as exc:
         sys.stderr.write('[worker:%s] task %s failed: %s\n' % (HOSTNAME, task_id[:8], exc))
-        try:
-            broker_call('POST', '/nack', {'id': mid, 'requeue': attempts < 5}, timeout=5.0)
-        except Exception as nack_exc:
-            sys.stderr.write('[worker:%s] nack failed: %s\n' % (HOSTNAME, nack_exc))
 
 def main():
 
@@ -104,18 +112,18 @@ def main():
         STOP.set()
     signal.signal(signal.SIGTERM, stop)
     signal.signal(signal.SIGINT, stop)
-    print('[worker:%s] started, broker=%s:%d' % (HOSTNAME, BROKER_HOST, BROKER_PORT), flush=True)
+    print('[worker:%s] started, redis=%s:%d' % (HOSTNAME, REDIS_HOST, REDIS_PORT), flush=True)
     while not STOP.is_set():
         try:
-            status, message = broker_call('POST', '/reserve', {'queue': 'tasks', 'timeout': RESERVE_TIMEOUT, 'lease': LEASE_SECONDS}, timeout=RESERVE_TIMEOUT + 5.0)
+            reply = redis_call('BRPOP', 'tasks', str(int(RESERVE_TIMEOUT)), timeout=RESERVE_TIMEOUT + 4.0)
         except Exception as exc:
-            sys.stderr.write('[worker:%s] broker error: %s\n' % (HOSTNAME, exc))
+            sys.stderr.write('[worker:%s] redis error: %s\n' % (HOSTNAME, exc))
             time.sleep(1.0)
             continue
-        if status == 204 or message is None:
+        if reply is None:
             continue
         try:
-            process_message(message)
+            process_task(reply[1])
         except Exception as exc:
             sys.stderr.write('[worker:%s] unexpected error: %s\n' % (HOSTNAME, exc))
     print('[worker:%s] stopped' % HOSTNAME, flush=True)
