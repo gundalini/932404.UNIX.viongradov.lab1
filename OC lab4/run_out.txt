@@ -1,0 +1,96 @@
+Сборка и проверка на сервере (Debian 13, ядро 6.12.116+deb13-amd64):
+
+=== Build ===
+make -C /lib/modules/6.12.116+deb13-amd64/build M=/home/gendalf/os-lab4 modules
+make[1]: вход в каталог «/usr/src/linux-headers-6.12.116+deb13-amd64»
+  CC [M]  /home/gendalf/os-lab4/tsulab.o
+  MODPOST /home/gendalf/os-lab4/Module.symvers
+  CC [M]  /home/gendalf/os-lab4/tsulab.mod.o
+  CC [M]  /home/gendalf/os-lab4/.module-common.o
+  LD [M]  /home/gendalf/os-lab4/tsulab.ko
+  BTF [M] /home/gendalf/os-lab4/tsulab.ko
+make[1]: выход из каталога «/usr/src/linux-headers-6.12.116+deb13-amd64»
+
+=== Default load (random parameters) ===
+insmod returned in 9 ms
+--- dmesg right after insmod ---
+[ 5454.466335] tsulab: created workqueue 'tsulab_queue' (max_active=2)
+[ 5454.466343] tsulab: queued work 1: 4 stages x 1990 ms
+[ 5454.466347] tsulab: queued work 2: 3 stages x 1451 ms
+[ 5454.466349] tsulab: queued work 3: 5 stages x 1930 ms
+[ 5454.466350] tsulab: queued work 4: 3 stages x 1513 ms
+[ 5454.466352] tsulab: queued work 5: 4 stages x 1902 ms
+[ 5454.466353] Welcome to the Tomsk State University
+[ 5454.466354] tsulab: init finished immediately, 5 works queued
+[ 5454.466383] tsulab: work 1 started (4 stages, 1990 ms per stage)
+[ 5454.466386] tsulab: work 1: stage 1/4
+[ 5454.466390] tsulab: work 2 started (3 stages, 1451 ms per stage)
+[ 5454.466391] tsulab: work 2: stage 1/3
+--- /proc/tsulab after 1.2 s ---
+tsulab workqueue status
+queue: tsulab_queue, max_active: 2, works: 5, stopping: 0
+work 1: running 0/4 stages (1990 ms/stage)
+work 2: running 0/3 stages (1451 ms/stage)
+work 3: queued 0/5 stages (1930 ms/stage)
+work 4: queued 0/3 stages (1513 ms/stage)
+work 5: queued 0/4 stages (1902 ms/stage)
+--- dmesg before unload ---
+[ 5454.466335] tsulab: created workqueue 'tsulab_queue' (max_active=2)
+[ 5454.466343] tsulab: queued work 1: 4 stages x 1990 ms
+[ 5454.466347] tsulab: queued work 2: 3 stages x 1451 ms
+[ 5454.466349] tsulab: queued work 3: 5 stages x 1930 ms
+[ 5454.466350] tsulab: queued work 4: 3 stages x 1513 ms
+[ 5454.466352] tsulab: queued work 5: 4 stages x 1902 ms
+[ 5454.466353] Welcome to the Tomsk State University
+[ 5454.466354] tsulab: init finished immediately, 5 works queued
+[ 5454.466383] tsulab: work 1 started (4 stages, 1990 ms per stage)
+[ 5454.466386] tsulab: work 1: stage 1/4
+[ 5454.466390] tsulab: work 2 started (3 stages, 1451 ms per stage)
+[ 5454.466391] tsulab: work 2: stage 1/3
+rmmod returned in 877 ms
+--- dmesg after unload ---
+[ 5454.466335] tsulab: created workqueue 'tsulab_queue' (max_active=2)
+[ 5454.466343] tsulab: queued work 1: 4 stages x 1990 ms
+[ 5454.466347] tsulab: queued work 2: 3 stages x 1451 ms
+[ 5454.466349] tsulab: queued work 3: 5 stages x 1930 ms
+[ 5454.466350] tsulab: queued work 4: 3 stages x 1513 ms
+[ 5454.466352] tsulab: queued work 5: 4 stages x 1902 ms
+[ 5454.466353] Welcome to the Tomsk State University
+[ 5454.466354] tsulab: init finished immediately, 5 works queued
+[ 5454.466383] tsulab: work 1 started (4 stages, 1990 ms per stage)
+[ 5454.466386] tsulab: work 1: stage 1/4
+[ 5454.466390] tsulab: work 2 started (3 stages, 1451 ms per stage)
+[ 5454.466391] tsulab: work 2: stage 1/3
+[ 5455.678558] tsulab: unloading: awaiting cancellation/completion of all works
+[ 5455.946093] tsulab: work 2 cancelled: completed 1/3 stages
+[ 5455.946102] tsulab: work 3 started (5 stages, 1930 ms per stage)
+[ 5455.946104] tsulab: work 3 cancelled: completed 0/5 stages
+[ 5455.946107] tsulab: work 4 started (3 stages, 1513 ms per stage)
+[ 5455.946109] tsulab: work 4 cancelled: completed 0/3 stages
+[ 5455.946111] tsulab: work 5 started (4 stages, 1902 ms per stage)
+[ 5455.946113] tsulab: work 5 cancelled: completed 0/4 stages
+[ 5456.489782] tsulab: work 1 cancelled: completed 1/4 stages
+[ 5456.489799] tsulab: work 1 final status: cancelled (1/4 stages)
+[ 5456.489803] tsulab: work 2 final status: cancelled (1/3 stages)
+[ 5456.489804] tsulab: work 3 final status: cancelled (0/5 stages)
+[ 5456.489806] tsulab: work 4 final status: cancelled (0/3 stages)
+[ 5456.489807] tsulab: work 5 final status: cancelled (0/4 stages)
+[ 5456.489808] tsulab: all 5 works accounted for: 0 completed, 5 cancelled
+[ 5456.489812] tsulab: workqueue 'tsulab_queue' destroyed, no kernel objects left
+[ 5456.489814] Tomsk State University forever!
+--- leftovers ---
+tsulab is not loaded
+/proc/tsulab removed
+
+=== Automatic verification ===
+=== TEST 1: immediate load, own queue, parallel works, cancellation on unload ===
+insmod returned in 6 ms
+rmmod with running works returned in 307 ms
+TEST 1 PASSED
+=== TEST 2: all works complete before unload, each stage lasts at least 1 second ===
+stage durations >= 0.95 s (nominal 1 s) for all 3 works
+TEST 2 PASSED
+=== TEST 3: cooperative cancellation while long works are running ===
+rmmod waited 1556 ms for cooperative cancellation
+TEST 3 PASSED
+ALL CHECKS PASSED
