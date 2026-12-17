@@ -27,6 +27,8 @@ services:
       BROKER_PORT: "9100"
       API_PORT: "8000"
       RESULT_TIMEOUT: "15"
+    ports:
+      - "${LAB4_PORT:-8080}:8000"
     depends_on:
       broker:
         condition: service_healthy
@@ -55,34 +57,6 @@ services:
     depends_on:
       broker:
         condition: service_healthy
-    networks:
-      - lab4-net
-
-  proxy:
-    build: ./proxy
-    environment:
-      UPSTREAM_HOST: api
-      UPSTREAM_PORT: "8000"
-      LISTEN_PORT: "8080"
-      UPSTREAM_TIMEOUT: "30"
-      RESOLVE_INTERVAL: "0.5"
-    ports:
-      - "${LAB4_PORT:-8080}:8080"
-    depends_on:
-      api:
-        condition: service_healthy
-    healthcheck:
-      test:
-        [
-          "CMD",
-          "python3",
-          "-c",
-          "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/proxy/health', timeout=2).read()",
-        ]
-      interval: 2s
-      timeout: 2s
-      retries: 30
-      start_period: 2s
     networks:
       - lab4-net
 

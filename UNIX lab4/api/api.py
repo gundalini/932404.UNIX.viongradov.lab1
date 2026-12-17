@@ -1,5 +1,6 @@
 import http.client
 import json
+import math
 import os
 import signal
 import socket
@@ -14,8 +15,8 @@ BROKER_PORT = int(os.environ.get('BROKER_PORT', '9100'))
 API_PORT = int(os.environ.get('API_PORT', '8000'))
 RESULT_TIMEOUT = float(os.environ.get('RESULT_TIMEOUT', '15'))
 MAX_BODY = 1024 * 1024
-MAX_TEXT_LENGTH = 200000
 MAX_DELAY_MS = 5000
+ALLOWED_OPS = ('add', 'sub', 'mul', 'div')
 
 def broker_call(method, path, payload=None, timeout=10.0):
     body = None
@@ -96,7 +97,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         path = urlparse(self.path).path
-        if path != '/analyze':
+        if path != '/calculate':
             self._send_json(404, {'error': 'not found'})
             return
         try:
@@ -104,12 +105,23 @@ class Handler(BaseHTTPRequestHandler):
         except ValueError as exc:
             self._send_json(400, {'error': str(exc)})
             return
-        text = payload.get('text')
-        if not isinstance(text, str) or not text.strip():
-            self._send_json(400, {'error': "'text' must be a non-empty string"})
+        a = payload.get('a')
+        b = payload.get('b')
+        op = payload.get('op')
+        if isinstance(a, bool) or not isinstance(a, (int, float)):
+            self._send_json(400, {'error': "'a' must be a number"})
             return
-        if len(text) > MAX_TEXT_LENGTH:
-            self._send_json(400, {'error': "'text' is too long (max %d characters)" % MAX_TEXT_LENGTH})
+        if isinstance(b, bool) or not isinstance(b, (int, float)):
+            self._send_json(400, {'error': "'b' must be a number"})
+            return
+        if not math.isfinite(a) or not math.isfinite(b):
+            self._send_json(400, {'error': "'a' and 'b' must be finite numbers"})
+            return
+        if not isinstance(op, str) or op not in ALLOWED_OPS:
+            self._send_json(400, {'error': "'op' must be one of: %s" % ', '.join(ALLOWED_OPS)})
+            return
+        if op == 'div' and b == 0:
+            self._send_json(400, {'error': 'division by zero is not allowed'})
             return
         delay_ms = payload.get('delay_ms', 0)
         if isinstance(delay_ms, bool) or not isinstance(delay_ms, int):
@@ -119,7 +131,7 @@ class Handler(BaseHTTPRequestHandler):
             self._send_json(400, {'error': "'delay_ms' must be between 0 and %d" % MAX_DELAY_MS})
             return
         task_id = uuid.uuid4().hex
-        task = {'task_id': task_id, 'text': text, 'delay_ms': delay_ms}
+        task = {'task_id': task_id, 'a': a, 'b': b, 'op': op, 'delay_ms': delay_ms}
         try:
             broker_call('POST', '/publish', {'queue': 'tasks', 'body': task}, timeout=5.0)
             status, message = broker_call('POST', '/reserve', {'queue': 'result:' + task_id, 'timeout': RESULT_TIMEOUT, 'lease': 10}, timeout=RESULT_TIMEOUT + 5.0)

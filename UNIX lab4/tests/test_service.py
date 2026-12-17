@@ -1,15 +1,12 @@
 import concurrent.futures
-import hashlib
 import json
 import os
-import re
 import sys
 import time
 import urllib.error
 import urllib.request
 from collections import Counter
 BASE_URL = os.environ.get('BASE_URL', 'http://127.0.0.1:8080').rstrip('/')
-EXPECTED_API = int(os.environ.get('EXPECTED_API', '2'))
 EXPECTED_WORKERS = int(os.environ.get('EXPECTED_WORKERS', '2'))
 
 def check(condition, message):
@@ -52,65 +49,65 @@ def wait_ready(timeout=40):
         time.sleep(0.5)
     raise AssertionError('service did not become ready: %s' % last_error)
 
-def expected_analysis(text):
-    tokens = re.findall('\\w+', text, flags=re.UNICODE)
-    return {'sha256': hashlib.sha256(text.encode('utf-8')).hexdigest(), 'chars': len(text), 'words': len(tokens), 'unique_words': len({token.lower() for token in tokens}), 'lines': len(text.splitlines())}
+def calculate_expected(a, b, op):
+    if op == 'add':
+        return a + b
+    if op == 'sub':
+        return a - b
+    if op == 'mul':
+        return a * b
+    if op == 'div':
+        return a / b
+    raise ValueError(op)
 
 def main():
     health = wait_ready()
-    check(health.get('status') == 'ok', 'GET /health returns status ok through the proxy')
-    check(bool(health.get('api')), 'API response identifies serving API replica')
+    check(health.get('status') == 'ok', 'GET /health returns status ok')
+    check(bool(health.get('api')), 'API response identifies the API container')
     check(isinstance(health.get('broker'), dict), 'API reports healthy broker')
-    status, backends, _ = request('GET', '/proxy/backends')
-    check(status == 200 and isinstance(backends, dict), 'proxy backend discovery endpoint works')
-    check(len(backends.get('backends', [])) >= EXPECTED_API, 'proxy discovers all %d API replica(s): %r' % (EXPECTED_API, backends.get('backends')))
-    api_hosts = Counter()
-    for _ in range(max(12, EXPECTED_API * 4)):
-        status, data, _ = request('GET', '/health')
-        check(status == 200, 'health request through proxy succeeds')
-        api_hosts[data['api']] += 1
-    check(len(api_hosts) >= EXPECTED_API, 'load balancer distributes API requests across replicas: %r' % dict(api_hosts))
-    text = 'Hello, world! Hello UNIX.\nSecond line with 42 words and words.'
-    status, result, _ = request('POST', '/analyze', {'text': text})
-    check(status == 200 and isinstance(result, dict), 'POST /analyze returns 200 JSON')
-    expected = expected_analysis(text)
-    for field, value in expected.items():
-        check(result.get(field) == value, "analysis field '%s' equals %r (got %r)" % (field, value, result.get(field)))
-    check(bool(result.get('worker')), 'result contains worker hostname')
-    check(result.get('task_id') and isinstance(result.get('task_id'), str), 'result contains task_id')
-    check(result.get('api') in api_hosts, 'result contains serving API hostname')
-    check(result.get('processing_ms') is not None, 'result contains processing time')
+    cases = [('add', 2, 3, 5), ('sub', 10, 4, 6), ('mul', 6, 7, 42), ('div', 7, 2, 3.5)]
+    for op, a, b, expected in cases:
+        status, result, _ = request('POST', '/calculate', {'a': a, 'b': b, 'op': op})
+        check(status == 200 and isinstance(result, dict), 'POST /calculate %s returns 200 JSON' % op)
+        check(result.get('result') == expected, '%s(%s, %s) equals %r (got %r)' % (op, a, b, expected, result.get('result')))
+        check(result.get('a') == a and result.get('b') == b and (result.get('op') == op), 'result echoes operands for %s' % op)
+        check(bool(result.get('worker')), 'result contains worker hostname')
+        check(bool(result.get('api')), 'result contains API hostname')
+        check(result.get('task_id') and isinstance(result.get('task_id'), str), 'result contains task_id')
+        check(result.get('processing_ms') is not None, 'result contains processing time')
     total = max(12, EXPECTED_WORKERS * 3)
-    payloads = [{'text': 'Concurrent task number %d with some unique text %d' % (i, i * 17), 'delay_ms': 300} for i in range(total)]
+    operations = ('add', 'sub', 'mul', 'div')
+    payloads = []
+    for i in range(total):
+        op = operations[i % len(operations)]
+        payloads.append({'a': i + 1, 'b': i % 5 + 1, 'op': op, 'delay_ms': 300})
     started = time.monotonic()
     with concurrent.futures.ThreadPoolExecutor(max_workers=total) as pool:
-        futures = [pool.submit(request, 'POST', '/analyze', payload) for payload in payloads]
+        futures = [pool.submit(request, 'POST', '/calculate', payload) for payload in payloads]
         responses = [future.result() for future in futures]
     elapsed = time.monotonic() - started
     worker_hosts = Counter()
-    for status, result, _ in responses:
-        check(status == 200 and isinstance(result, dict), 'concurrent POST /analyze succeeds')
+    for payload, (status, result, _) in zip(payloads, responses):
+        check(status == 200 and isinstance(result, dict), 'concurrent POST /calculate succeeds')
+        expected = calculate_expected(payload['a'], payload['b'], payload['op'])
+        check(result.get('result') == expected, 'concurrent %s(%s, %s) equals %r' % (payload['op'], payload['a'], payload['b'], expected))
         worker_hosts[result['worker']] += 1
     if EXPECTED_WORKERS >= 2:
         check(len(worker_hosts) >= EXPECTED_WORKERS, 'tasks are processed by all %d worker replicas: %r' % (EXPECTED_WORKERS, dict(worker_hosts)))
         serial_time = total * 0.3
         check(elapsed < serial_time * 0.8, 'parallel workers finish faster than serial execution (%.2fs < %.2fs)' % (elapsed, serial_time * 0.8))
+    processed = len(cases) + total
     status, stats, _ = request('GET', '/stats')
     check(status == 200 and isinstance(stats, dict), 'GET /stats returns broker statistics')
     broker_stats = stats.get('broker', {}).get('stats', {})
-    check(broker_stats.get('acked', 0) >= total + 1, 'broker acknowledged all tasks (%s)' % broker_stats)
-    status, _, _ = request('POST', '/analyze', {})
-    check(status == 400, 'missing text is rejected with 400')
-    status, _, _ = request('POST', '/analyze', {'text': '   '})
-    check(status == 400, 'blank text is rejected with 400')
-    status, _, _ = request('POST', '/analyze', {'text': 'ok', 'delay_ms': -1})
-    check(status == 400, 'negative delay_ms is rejected with 400')
-    status, _, _ = request('POST', '/analyze', {'text': 'ok', 'delay_ms': 6000})
-    check(status == 400, 'too large delay_ms is rejected with 400')
+    check(broker_stats.get('acked', 0) >= processed, 'broker acknowledged all tasks (%s)' % broker_stats)
+    bad_payloads = [({}, 'empty body'), ({'a': '2', 'b': 3, 'op': 'add'}, 'non-number a'), ({'a': 2, 'b': '3', 'op': 'add'}, 'non-number b'), ({'a': True, 'b': 3, 'op': 'add'}, 'boolean operand'), ({'a': 2, 'b': 3, 'op': 'pow'}, 'unknown operation'), ({'a': 2, 'b': 0, 'op': 'div'}, 'division by zero'), ({'a': 2, 'b': 3, 'op': 'add', 'delay_ms': -1}, 'negative delay_ms'), ({'a': 2, 'b': 3, 'op': 'add', 'delay_ms': 6000}, 'too large delay_ms')]
+    for payload, label in bad_payloads:
+        status, _, _ = request('POST', '/calculate', payload)
+        check(status == 400, '%s is rejected with 400' % label)
     status, _, _ = request('GET', '/does-not-exist')
     check(status == 404, 'unknown route returns 404')
     print('')
-    print('API replicas observed: %d %r' % (len(api_hosts), dict(api_hosts)))
     print('Worker replicas observed: %d %r' % (len(worker_hosts), dict(worker_hosts)))
     print('Concurrent batch: %d tasks in %.2fs' % (total, elapsed))
     print('ALL TESTS PASSED')

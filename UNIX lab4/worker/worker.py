@@ -1,8 +1,6 @@
-import hashlib
 import http.client
 import json
 import os
-import re
 import signal
 import socket
 import sys
@@ -36,12 +34,26 @@ def broker_call(method, path, payload=None, timeout=10.0):
     finally:
         connection.close()
 
-def analyze_text(text, delay_ms):
+def is_number(value):
+    return not isinstance(value, bool) and isinstance(value, (int, float))
+
+def calculate(a, b, op, delay_ms):
     started = time.monotonic()
     if delay_ms:
         time.sleep(delay_ms / 1000.0)
-    tokens = re.findall('\\w+', text, flags=re.UNICODE)
-    result = {'worker': HOSTNAME, 'sha256': hashlib.sha256(text.encode('utf-8')).hexdigest(), 'chars': len(text), 'words': len(tokens), 'unique_words': len({token.lower() for token in tokens}), 'lines': len(text.splitlines()), 'delay_ms': delay_ms}
+    if op == 'add':
+        value = a + b
+    elif op == 'sub':
+        value = a - b
+    elif op == 'mul':
+        value = a * b
+    elif op == 'div':
+        if b == 0:
+            raise ValueError('division by zero')
+        value = a / b
+    else:
+        raise ValueError('unknown operation: %s' % op)
+    result = {'worker': HOSTNAME, 'a': a, 'b': b, 'op': op, 'result': value, 'delay_ms': delay_ms}
     result['processing_ms'] = round((time.monotonic() - started) * 1000.0, 1)
     return result
 
@@ -64,15 +76,17 @@ def process_message(message):
         broker_call('POST', '/nack', {'id': mid, 'requeue': False}, timeout=5.0)
         return
     task_id = body.get('task_id')
-    text = body.get('text')
+    a = body.get('a')
+    b = body.get('b')
+    op = body.get('op')
     delay_ms = body.get('delay_ms', 0)
-    if not isinstance(task_id, str) or not isinstance(text, str) or (not isinstance(delay_ms, int)):
+    if not isinstance(task_id, str) or not is_number(a) or (not is_number(b)) or (not isinstance(op, str)) or isinstance(delay_ms, bool) or (not isinstance(delay_ms, int)):
         sys.stderr.write('[worker:%s] malformed task, dropping: %r\n' % (HOSTNAME, body))
         broker_call('POST', '/nack', {'id': mid, 'requeue': False}, timeout=5.0)
         return
-    sys.stderr.write('[worker:%s] started task %s (delay=%dms, attempt=%d)\n' % (HOSTNAME, task_id[:8], delay_ms, attempts))
+    sys.stderr.write('[worker:%s] started task %s (%s %s %s, delay=%dms, attempt=%d)\n' % (HOSTNAME, task_id[:8], a, op, b, delay_ms, attempts))
     try:
-        result = analyze_text(text, delay_ms)
+        result = calculate(a, b, op, delay_ms)
         result['task_id'] = task_id
         publish_result(result, task_id)
         broker_call('POST', '/ack', {'id': mid}, timeout=5.0)
