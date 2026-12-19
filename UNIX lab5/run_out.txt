@@ -1,0 +1,123 @@
+Сборка и проверка на сервере (Debian 13, ядро 6.12.116+deb13-amd64):
+
+=== Host ===
+$ uname -a
+Linux debian 6.12.116+deb13-amd64 #1 SMP PREEMPT_DYNAMIC Debian 6.12.116-1 (2026-11-07) x86_64 GNU/Linux
+$ . /etc/os-release && echo "$PRETTY_NAME"
+Debian GNU/Linux 13 (trixie)
+
+=== Build ===
+$ make clean
+make -C /lib/modules/6.12.116+deb13-amd64/build M=/home/gendalf/unix-lab5 clean
+make[1]: вход в каталог «/usr/src/linux-headers-6.12.116+deb13-amd64»
+  CLEAN   /home/gendalf/unix-lab5/Module.symvers
+make[1]: выход из каталога «/usr/src/linux-headers-6.12.116+deb13-amd64»
+$ make
+make -C /lib/modules/6.12.116+deb13-amd64/build M=/home/gendalf/unix-lab5 modules
+make[1]: вход в каталог «/usr/src/linux-headers-6.12.116+deb13-amd64»
+  CC [M]  /home/gendalf/unix-lab5/tsulab.o
+  MODPOST /home/gendalf/unix-lab5/Module.symvers
+  CC [M]  /home/gendalf/unix-lab5/tsulab.mod.o
+  CC [M]  /home/gendalf/unix-lab5/.module-common.o
+  LD [M]  /home/gendalf/unix-lab5/tsulab.ko
+  BTF [M] /home/gendalf/unix-lab5/tsulab.ko
+make[1]: выход из каталога «/usr/src/linux-headers-6.12.116+deb13-amd64»
+
+=== Default load demonstration ===
+$ insmod ./tsulab.ko
+$ ls -l /dev/tsulab
+brw-rw---- 1 root disk 254, 0 Dec 19 15:17 /dev/tsulab
+$ lsblk -o NAME,MAJ:MIN,SIZE,RO,TYPE /dev/tsulab
+NAME   MAJ:MIN SIZE RO TYPE
+tsulab 254:0     1T  1 disk
+$ cat /sys/block/tsulab/dev
+254:0
+$ cat /sys/block/tsulab/size
+2147483648
+$ cat /sys/block/tsulab/ro
+1
+$ ls /sys/block/tsulab/mq
+0
+$ dd if=/dev/tsulab bs=1M count=2 status=none | python3 -c '...'
+read 2097152 bytes, unique byte values: [0]
+$ dd if=/dev/zero of=/dev/tsulab bs=4096 count=1 status=none
+dd: error writing '/dev/tsulab': Operation not permitted
+exit code: 1
+$ dmesg | grep tsulab | tail -n 1
+[ 4703.299553] tsulab: loaded /dev/tsulab (major=254, capacity=1048576 MiB, read-only, blk-mq synchronous)
+$ rmmod tsulab
+$ test ! -e /dev/tsulab && echo "/dev/tsulab removed"
+/dev/tsulab removed
+$ test ! -e /sys/block/tsulab && echo "/sys/block/tsulab removed"
+/sys/block/tsulab removed
+$ lsmod | grep '^tsulab ' || echo 'tsulab is not loaded'
+tsulab is not loaded
+$ dmesg | grep tsulab | tail -n 2
+[ 4703.299553] tsulab: loaded /dev/tsulab (major=254, capacity=1048576 MiB, read-only, blk-mq synchronous)
+[ 4703.651619] tsulab: unloaded, /dev/tsulab removed
+
+=== Automatic verification ===
+$ bash verify.sh ./tsulab.ko
+=== TEST 1: default load, read-only blk-mq disk, zero reads, write rejection ===
+insmod returned in 8 ms
+PASS: /dev/tsulab created (major=254, minor=0), 1 TiB, read-only, blk-mq
+PASS: /dev/tsulab is a block device (major=254, minor=0)
+PASS: sysfs reports the disk as read-only (ro=1)
+PASS: sysfs exposes a blk-mq queue directory (mq/)
+PASS: device capacity from sysfs: 1099511627776 bytes (1048576 MiB)
+PASS: all 11 single reads returned zero bytes (including EOF boundary)
+PASS: mmap of a page-cache page returned zeros
+PASS: O_DIRECT read of 4096 bytes at offset 4096 returned zeros
+PASS: 8 threads x 16 random concurrent reads returned zeros
+PASS: O_WRONLY write rejected with EPERM
+PASS: O_RDWR write rejected with EPERM
+PASS: O_WRONLY|O_DIRECT write rejected with EPERM
+PASS: O_RDWR|O_DIRECT write rejected with EPERM
+PASS: device still returns zeros after rejected write attempts
+ALL DEVICE TESTS PASSED (capacity=1099511627776 bytes)
+PASS: dd read 2 MiB of zeros
+rmmod returned in 115 ms
+PASS: device, sysfs entry and /proc/devices registration removed
+TEST 1 PASSED
+
+=== TEST 2: capacity_mb=1, boundary and EOF behavior ===
+PASS: capacity_mb=1 produced 2048 sectors (1 MiB)
+PASS: /dev/tsulab is a block device (major=254, minor=0)
+PASS: sysfs reports the disk as read-only (ro=1)
+PASS: sysfs exposes a blk-mq queue directory (mq/)
+PASS: device capacity from sysfs: 1048576 bytes (1 MiB)
+PASS: all 11 single reads returned zero bytes (including EOF boundary)
+PASS: mmap of a page-cache page returned zeros
+PASS: O_DIRECT read of 4096 bytes at offset 4096 returned zeros
+PASS: 8 threads x 16 random concurrent reads returned zeros
+PASS: O_WRONLY write rejected with EPERM
+PASS: O_RDWR write rejected with EPERM
+PASS: O_WRONLY|O_DIRECT write rejected with EPERM
+PASS: O_RDWR|O_DIRECT write rejected with EPERM
+PASS: device still returns zeros after rejected write attempts
+ALL DEVICE TESTS PASSED (capacity=1048576 bytes)
+TEST 2 PASSED
+
+=== TEST 3: repeated load/unload cycles ===
+PASS: 5 load/unload cycles completed without leftovers
+TEST 3 PASSED
+
+=== TEST 4: invalid module parameter and clean failure ===
+PASS: invalid capacity_mb=0 rejected without leftover objects
+TEST 4 PASSED
+
+=== TEST 5: kernel log sanity ===
+PASS: no kernel warnings/oops/sanitizer reports in dmesg
+TEST 5 PASSED
+
+ALL CHECKS PASSED
+
+=== Final state ===
+$ lsmod | grep '^tsulab ' || echo 'tsulab is not loaded'
+tsulab is not loaded
+$ test ! -e /dev/tsulab && echo '/dev/tsulab absent'
+/dev/tsulab absent
+$ test ! -e /sys/block/tsulab && echo '/sys/block/tsulab absent'
+/sys/block/tsulab absent
+$ awk '...' /proc/devices | grep . || echo 'tsulab is not registered in /proc/devices'
+tsulab is not registered in /proc/devices
